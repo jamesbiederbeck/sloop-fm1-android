@@ -16,7 +16,7 @@ val minSdkLevel = 26 // AAudio
 android {
     namespace = "dev.fm1port"
     compileSdk = 35
-    ndkVersion = "27.2.12479018"
+    ndkVersion = (findProperty("ndkVer") as String?) ?: "27.2.12479018"
 
     defaultConfig {
         applicationId = "dev.fm1port"
