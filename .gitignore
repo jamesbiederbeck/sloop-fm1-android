@@ -3,7 +3,8 @@ build/
 local.properties
 .idea/
 *.iml
-native/target/
+app/.cxx/
+host/smoke
 *.apk
 *.apk.idsig
 *.keystore

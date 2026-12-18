@@ -1,87 +1,78 @@
-# FM1 Emulator for Android (SLOOP on your phone)
+# SLOOP FM-1, native for Android
 
-A native Android port of [fm1-emu](https://github.com/joakimeriksson/fm1-emu), Joakim Eriksson's
-emulator of the M-VAVE FM-1, with [SLOOP 2.8.5](https://github.com/isod89/sloop-fm1) bundled. The
-FM-1's two pi32v2 cores, its screen, keys, knobs, flash and audio are emulated, and hot code is
-compiled to ARM64 at run time, so the firmware runs unchanged: the same `.fwsc` package you would
-install on a real FM-1. Any other FM-1 firmware package opens too.
+SLOOP 2.8.5 (isod89's firmware for the M-VAVE FM-1, based on Felucca by Leo Kuroshita / Hügelton Instruments)
+compiled to run on an Android phone or tablet as ordinary native code, behind a drawn FM-1 panel.
+Nothing is emulated: there is no CPU, no chip and no firmware image. The synth engines, the sequencer,
+the arranger, the effects and the 240 x 240 screens are SLOOP's own C sources, built by the NDK into
+`libsloop.so`, and the phone plays what they render.
 
-## How it is built
+The `main` branch of this repository keeps the earlier emulator port (fm1-emu, which runs the real
+firmware image on an emulated RP2040); this branch replaces it.
 
-| Layer | What | Where |
-| --- | --- | --- |
-| Emulator | fm1-emu's `fm1-isa`, `fm1-core` (CPU, AArch64 / x86-64 JITs), `fm1-soc` (chip and board), vendored unchanged | `third_party/fm1-emu` |
-| Engine | the machine on its own thread; AAudio's blocking write paces it to the device clock (the wall clock until the firmware's DMA starts); input over a channel; flash saved per firmware | `native/src/engine.rs` |
-| Audio | AAudio, shared low-latency stream at 44.1 kHz (linear resampling if a device refuses that rate); reopens on a device change | `native/src/aaudio.rs` |
-| Panel | upstream's panel drawing and hit-testing (the same code as its desktop window and web page), driven by multi-touch | `native/src/ui.rs` |
-| JNI | `dev.fm1port.Native` | `native/src/jni_api.rs` |
-| App | one Activity, a View that blits the panel at vsync, USB MIDI in, a small menu | `app/src/main/java/dev/fm1port` |
+## How it fits together
 
-No Android Jetpack libraries: the app uses only the platform SDK and the Kotlin standard library.
-The Rust side has one dependency beyond fm1-emu, the `jni` crate.
+```
+app/src/main/cpp/
+  sloop/            SLOOP's sources, unchanged (firmware/src, firmware/hal) at upstream commit bac9c05
+    gen/            the tables, fonts, icons and drum kits that SLOOP's tools/gen_*.py generate
+  port/sloop_core.c the port: includes the firmware's .c files into one unit (as the firmware itself
+                    does) with the FM-1's hardware layer replaced:
+                      screen     -> a 240x240 RGB565 framebuffer
+                      keys, buttons, knobs, MASTER -> the same input words the firmware's scanner fills
+                      LEDs       -> an array the panel reads
+                      SPI flash  -> a 1 MiB file (filesDir/sloop-flash.bin), same layout, so projects,
+                                    presets and settings save exactly as on the device
+                      core 1     -> run inline (the FM-1 splits voices across its two cores)
+                      the main loop -> one UI pass every 15 ms of rendered audio, between audio blocks
+  port/sloop_android.c  AAudio output (44.1 kHz, resampled if the device insists on another rate),
+                    an event queue from the touch thread, and the JNI for dev.sloopnative.Native
+app/src/main/java/dev/sloopnative/
+  PanelView.kt      the FM-1 panel on a Canvas: screen, 8 knobs, 12 buttons + OCT-/OCT+, 27 keys, LEDs
+  MainActivity.kt   lifecycle, menu (audio buffer, status line, MIDI devices, backup/restore, erase, about)
+  MidiInput.kt      USB MIDI keyboards and controllers into SLOOP's MIDI input
+host/smoke.c        a host test of the native core (boots, plays a key, runs the sequencer, saves, reloads)
+```
 
-### Why emulate rather than recompile SLOOP
-
-SLOOP is C on a hardware layer for the FM-1's JieLi chip. Recompiling it for Android would mean
-writing an Android version of that layer: screen, key matrix, encoders, flash, the second core,
-USB and the audio DMA. SLOOP's own browser preview (`firmware/host/preview.c`) shows how far that
-goes cleanly: only the DSP and the sequencer. That route would also be SLOOP-only, would need
-redoing for each SLOOP release, and would make the whole app GPL. The emulator runs SLOOP's release
-packages, and every other FM-1 firmware, as they are. It follows upstream when you re-vendor it
-(`scripts/update-fm1-emu.sh`) and stays MIT. It costs CPU: upstream reports real time at 240 MHz on
-a Tensor G2 (Pixel 7) with its JIT.
+All firmware code runs on one thread, the audio thread, as it does on the FM-1 between its interrupt and
+its main loop, so none of SLOOP's code needed locking. Touches are queued and applied between audio
+blocks; a release is held back until the UI pass after the press has seen it, so quick taps register.
 
 ## Build
 
-You need Android Studio (or the command-line SDK) with **NDK 27.2.12479018**, **Rust** with
-the Android targets, and JDK 17 or later:
+Requirements: Android SDK with platform 35, the NDK (25.2 or later), CMake 3.22 from the SDK manager
+(Gradle offers to install it), JDK 17+.
 
-```sh
-rustup target add aarch64-linux-android x86_64-linux-android
-./gradlew assembleDebug            # app/build/outputs/apk/debug/app-debug.apk
-./gradlew assembleDebug -PfmAbis=arm64-v8a   # phones only, faster
+```
+make            # debug APK, arm64 only, NDK 25.2.9519653
+make run        # build, install and launch on the adb device
+make test       # the host test of the native core with your cc (no Android needed)
 ```
 
-Gradle runs `cargo build --release --target …` for each ABI with the NDK's clang as the linker
-(`app/build.gradle.kts`). If Gradle can't find cargo, pass `-PcargoBin=/path/to/cargo`.
-`arm64-v8a` is for phones; `x86_64` is for Android Studio's emulator, where the x86-64 JIT runs.
+Or `./gradlew assembleDebug` (both arm64-v8a and x86_64; `-PfmAbis=arm64-v8a -PndkVer=...` to change).
 
-Host tests (no Android needed): `cd native && cargo test --release`. `tests/sloop.rs` boots the
-bundled SLOOP package, checks that it draws its screen, plays a note from a key and saves its flash.
+On this machine's x86-64 host, the core renders at about 600x real time with keys held, so a phone has a
+very large margin; the emulator port ran at about half real time on the same phone.
 
-## Using it
+## Playing it
 
-- **Keys and buttons:** tap. Lower on a key is harder (velocity). Slide across keys for a glissando,
-  and up or down on a held key for aftertouch. Several fingers work.
-- **Knobs (SELECT, PRESETS, ALGORITHM, K1–K4):** drag up or right to turn clockwise.
-- **MASTER:** drag up or down.
-- **MIDI:** a USB MIDI keyboard or controller plays into the FM-1's MIDI IN jack, as on the hardware.
-  SLOOP reads notes, CCs and clock there.
-- **Menu (⋮, top right):** open another `.fwsc`, go back to the bundled SLOOP, pick a panel theme,
-  set the audio buffer (10–80 ms), show a status line (speed versus real time, underruns), list
-  MIDI devices, or erase a firmware's saved flash.
+- Tap keys and buttons. Hold a button and play keys or turn knobs, as on the FM-1 (SLOOP's layers).
+- Slide across keys for a glissando.
+- Drag a knob up or to the right to turn it clockwise, down or left for counter-clockwise.
+- Drag MASTER for the volume.
+- The three dots at the top right open the menu.
 
-Each firmware package keeps its own flash, which holds its projects, presets and settings. The flash
-is saved in app storage, keyed by the package's SHA-256, whenever the firmware writes it and when
-the app goes to the background. The save file is upstream's record format (a 4-byte little-endian
-offset and a 4 KiB sector per record).
+## What is and isn't there
 
-## Not done yet
+- Samples: SLOOP's bundled sample set is what its generator makes without the optional CC0 downloads
+  (tools/fetch_cc0.py upstream), the same as a build of the firmware from a fresh clone.
+- USB MIDI out, the FM-1's USB audio and firmware update mode are not part of this port.
+- Projects saved here use the FM-1's flash layout but are kept inside the app (Back up / Restore in the
+  menu copy the whole 1 MiB file).
 
-- The SMK-37 board: its packages boot, but the app draws only the FM-1's panel.
-- USB device mode (the FM-1 as a USB MIDI device or audio interface to a computer) and MIDI out.
-- Exporting or importing save files and DX7 `.syx` banks.
-- Audio keeps playing only while the app is in front (no background service).
+## Licence
 
-## Licences
+GPL-3.0-only (LICENSE), as SLOOP is. SLOOP's own licensing notes are in app/src/main/cpp/sloop
+(LICENSING.md, LICENSES/: its FM operator code derives from MSFA, Apache-2.0). Not affiliated with
+M-VAVE; FM-1 is M-VAVE's product name.
 
-- This app's own code (`native/`, `app/`, scripts): MIT, `LICENSE`.
-- fm1-emu (vendored): MIT, `third_party/fm1-emu/LICENSE`.
-- The bundled SLOOP 2.8.5 package, `app/src/main/assets/firmware/sloop-2.8.5.fwsc` (SHA-256
-  `b0446effb840740a3aa5c386ce004e79334e4f833d48d82a9eb5edbfde92ae67`, from the repository's
-  `docs/firmware/` at tag v2.8.5): GPL-3.0-only, by isod89, based on Felucca by Leo Kuroshita /
-  Hügelton Instruments. Its complete source is at https://github.com/isod89/sloop-fm1 (tag
-  `v2.8.5`). The licence text and its licensing notes are beside it in the assets. The emulator
-  runs the firmware as data, the way a real FM-1 does, so the app and the firmware are separate
-  works shipped together. If you distribute the APK, give the same source offer for SLOOP.
-- Not affiliated with M-VAVE.
+Upstream: https://github.com/isod89/sloop-fm1 (commit bac9c05, v2.8.5).

@@ -1,9 +1,0 @@
-[package]
-name = "fm1-core"
-description = "FM-1 CPU interpreter core; talks to the outside only through the Bus trait"
-version = "0.6.0"
-edition = "2021"
-license = "MIT"
-
-[dependencies]
-fm1-isa = { path = "../fm1-isa" }

@@ -12,5 +12,5 @@ dependencyResolutionManagement {
         mavenCentral()
     }
 }
-rootProject.name = "fm1-android"
+rootProject.name = "sloop-fm1-native"
 include(":app")
