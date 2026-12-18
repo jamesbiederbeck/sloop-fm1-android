@@ -14,12 +14,16 @@
  * Everything runs on one thread (sloop_port.c's machine thread): audio blocks, then a UI pass every ~15 ms,
  * as the FM-1's audio interrupt and main loop take turns. Nothing of the firmware changes. */
 #include <stdint.h>
+#ifdef SLOOP_WASM                                     /* freestanding: the flash image is kept by the page (web/) */
+typedef long ssize_t;
+#else
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <fcntl.h>
 #include <unistd.h>
 #include <time.h>
+#endif
 #include "sloop_core.h"
 
 #define __attribute__(x)
@@ -169,8 +173,12 @@ static uint32_t flash_writes;
 static void flash_put(uint32_t off, uint32_t n)
 {
     flash_writes++;
+#ifndef SLOOP_WASM
     if (flash_fd >= 0 && pwrite(flash_fd, flash_img + off, n, (off_t)off) != (ssize_t)n)
         flash_ok = flash_ok;                       /* (kept in RAM: the next write tries again) */
+#else
+    (void)off; (void)n;
+#endif
 }
 static int st_read(uint32_t off, void *dst, uint32_t n)
 {
@@ -272,6 +280,10 @@ static void felucca_init(void)                        /* main.c felucca_init */
 int sloop_init(const char *flash_path)
 {
     uint32_t i;
+#ifdef SLOOP_WASM
+    (void)flash_path;                                 /* the page has already filled flash_img (sloop_flash_ptr) */
+    flash_fd = -1;
+#else
     memset(flash_img, 0xFF, sizeof flash_img);
     if (flash_path) {
         flash_fd = open(flash_path, O_RDWR | O_CREAT, 0600);
@@ -284,6 +296,7 @@ int sloop_init(const char *flash_path)
             }
         }
     }
+#endif
     panel = PANEL_DEFAULT;
     persist_boot();                                   /* settings, the panel, the lights (project.c) */
     panel_init();
@@ -298,14 +311,30 @@ int sloop_init(const char *flash_path)
 void sloop_shutdown(void)
 {
     persist_flush_now();
+#ifndef SLOOP_WASM
     if (flash_fd >= 0) { fsync(flash_fd); close(flash_fd); flash_fd = -1; }
+#endif
 }
 
 void sloop_flush(void)
 {
     persist_flush_now();
+#ifndef SLOOP_WASM
     if (flash_fd >= 0) fsync(flash_fd);
+#endif
 }
+#ifdef SLOOP_WASM
+uint8_t *sloop_flash_ptr(void) { return flash_img; }
+uint32_t sloop_flash_writes(void) { return flash_writes; }   /* the page saves the image when this moves */
+/* buffers the page reads and writes in place (wasm memory): audio (<= 1024 frames), the screen, the key lights, MIDI in */
+static float web_audio[2 * 1024];
+static uint16_t web_screen[240 * 240];
+static uint8_t web_leds[41], web_midi[256];
+float *sloop_web_audio(void) { return web_audio; }
+uint16_t *sloop_web_screen(void) { return web_screen; }
+uint8_t *sloop_web_leds(void) { return web_leds; }
+uint8_t *sloop_web_midi(void) { return web_midi; }
+#endif
 
 /* n stereo frames (interleaved, float, -1..1). The firmware's audio is Q15 with a 6 dB ceiling on the FM-1's
  * codec (audio.c OUT_SHIFT): the same level here. The firmware renders CTL (32) frames at a time; a UI pass runs

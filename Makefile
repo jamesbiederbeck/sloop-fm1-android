@@ -31,9 +31,17 @@ host/smoke: host/smoke.c $(wildcard $(CPP)/port/*) FORCE
 test: host/smoke
 	mkdir -p out && rm -f out/*.bin && host/smoke out && host/smoke out reload
 
+web/sloop.wasm: $(wildcard $(CPP)/port/*) FORCE
+	web/build.sh
+
+web: web/sloop.wasm
+
+web-serve: web
+	cd web && python3 -m http.server 8077
+
 clean:
 	$(GRADLE) clean
 	rm -rf host/smoke out
 
 FORCE:
-.PHONY: all install run test clean FORCE
+.PHONY: web web-serve all install run test clean FORCE

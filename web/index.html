@@ -1,0 +1,125 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no">
+<title>SLOOP (web)</title>
+<meta name="claude:search" content="A playable groovebox: the SLOOP synth and sequencer firmware compiled to WebAssembly, with a 240x240 pixel screen, 14 buttons, 7 knobs and a 27-key keyboard. Press the keys with the mouse or computer keyboard to make sound; it runs a real-time audio engine in the browser. Dark hardware-panel look; similar to a hardware synth or tracker emulator.">
+<style>
+ :root{color-scheme:dark}
+ body{margin:0;background:#15131a;color:#ddd;font:13px system-ui,sans-serif;display:flex;flex-direction:column;align-items:center;gap:14px;padding:16px;user-select:none;touch-action:manipulation}
+ #start{position:fixed;inset:0;background:#15131ae8;display:flex;align-items:center;justify-content:center;flex-direction:column;gap:12px;font-size:16px;z-index:9;cursor:pointer}
+ #start b{font-size:28px;letter-spacing:.2em}
+ #lcd{width:min(92vw,480px);aspect-ratio:1;image-rendering:pixelated;background:#000;border:6px solid #2b2733;border-radius:10px}
+ .row{display:flex;flex-wrap:wrap;gap:8px;justify-content:center;max-width:560px}
+ .btn{width:62px;height:40px;border-radius:8px;border:1px solid #444;background:#26222e;color:#ccc;cursor:pointer;position:relative;font-size:12px}
+ .btn:active,.btn.on{background:#3a3447}
+ .btn i,.key i{position:absolute;top:3px;right:3px;width:7px;height:7px;border-radius:50%;background:#000}
+ .btn i[data-l="1"],.key i[data-l="1"]{background:#3b2f10}.btn i[data-l="2"],.key i[data-l="2"]{background:#a07a1a}.btn i[data-l="3"],.key i[data-l="3"]{background:#ffc83d;box-shadow:0 0 6px #ffc83d}
+ .knob{width:62px;text-align:center;cursor:ns-resize}
+ .knob div{width:46px;height:46px;margin:0 auto 2px;border-radius:50%;background:radial-gradient(#4a4458,#26222e);border:1px solid #555;position:relative}
+ .knob div:after{content:"";position:absolute;left:21px;top:3px;width:3px;height:14px;background:#ffc83d;border-radius:2px;transform-origin:2px 20px;transform:rotate(var(--a,0deg))}
+ #kb{display:flex;position:relative;height:130px;touch-action:none}
+ .key{width:30px;height:130px;background:#eee;border:1px solid #888;border-radius:0 0 5px 5px;position:relative;box-sizing:border-box}
+ .key.blk{background:#222;height:80px;width:20px;margin:0 -10px;z-index:2;border-color:#000}
+ .key.dn{background:#ffc83d}.key.blk.dn{background:#c99a1c}
+ .key i{top:auto;bottom:4px;right:50%;margin-right:-3px}
+ #stat{opacity:.6;font-size:12px;text-align:center}
+ a{color:#ffc83d}
+ label{display:flex;gap:8px;align-items:center}
+</style></head><body>
+<div id="start"><b>SLOOP</b><span>tap to start the audio</span></div>
+<canvas id="lcd" width="240" height="240"></canvas>
+<div class="row" id="knobs"></div>
+<div class="row" id="btns"></div>
+<label>Master <input id="master" type="range" min="0" max="1023" value="700"></label>
+<div id="kb"></div>
+<div id="stat">Computer keys: <b>z s x d c v g b h n j m</b> + <b>q 2 w 3 e r 5 t 6 y 7 u</b> … play; Web MIDI input is used if allowed.
+ <br><a href="#" id="exp">export flash</a> · <a href="#" id="imp">import flash</a> · <a href="#" id="rst">erase saved data</a><input id="file" type="file" hidden></div>
+<script>
+const BTN = ['FX','SEL','ENV','LFO','EDIT','GLO','HOME','SAVE','ARP','SEQ','PLAY','REC','OCT−','OCT+'];
+const KNOB = ['Select','Algo','Preset','K1','K2','K3','K4'];
+const $ = (id) => document.getElementById(id);
+let node, ctx, ids = [], ledEls = new Array(41);
+
+// ---- flash persistence (IndexedDB: the 1 MiB image the firmware keeps its projects in)
+const idb = () => new Promise((ok, no) => { const r = indexedDB.open('sloop', 1); r.onupgradeneeded = () => r.result.createObjectStore('kv'); r.onsuccess = () => ok(r.result); r.onerror = () => no(r.error); });
+const idbGet = async () => { try { const d = await idb(); return new Promise((ok) => { const r = d.transaction('kv').objectStore('kv').get('flash'); r.onsuccess = () => ok(r.result); r.onerror = () => ok(null); }); } catch (e) { return null; } };
+const idbPut = async (v) => { try { const d = await idb(); return await new Promise((ok) => { const t = d.transaction('kv', 'readwrite'); v === null ? t.objectStore('kv').delete('flash') : t.objectStore('kv').put(v, 'flash'); t.oncomplete = ok; t.onerror = ok; }); } catch (e) {} };
+
+// ---- panel
+const send = (m) => node && node.port.postMessage(m);
+const lcd = $('lcd').getContext('2d'), img = lcd.createImageData(240, 240);
+function draw(px) {
+  const d = img.data;
+  for (let i = 0; i < 57600; i++) { const p = px[i]; d[4*i] = (p >> 11) * 255 / 31; d[4*i+1] = ((p >> 5) & 63) * 255 / 63; d[4*i+2] = (p & 31) * 255 / 31; d[4*i+3] = 255; }
+  lcd.putImageData(img, 0, 0);
+}
+function led(id, l) { const e = ledEls[id]; if (e && e.dataset.l != l) e.dataset.l = l; }
+BTN.forEach((n, i) => {
+  const b = document.createElement('button'); b.className = 'btn'; b.innerHTML = n + '<i></i>'; $('btns').append(b); b.i = b.querySelector('i'); b._label = i;
+  const set = (v) => { send({ t: 'btn', id: i, v }); b.classList.toggle('on', !!v); };
+  b.onpointerdown = (e) => { b.setPointerCapture(e.pointerId); set(1); };
+  b.onpointerup = b.onpointercancel = () => set(0);
+  b.oncontextmenu = (e) => e.preventDefault();
+  BTN[i] = b;
+});
+KNOB.forEach((n, i) => {
+  const k = document.createElement('div'); k.className = 'knob'; k.innerHTML = '<div></div>' + n; $('knobs').append(k);
+  let a = 0, acc = 0, y0 = null;
+  const turn = (d) => { send({ t: 'knob', id: i, v: d }); a += d * 18; k.firstChild.style.setProperty('--a', a + 'deg'); };
+  k.onwheel = (e) => { e.preventDefault(); acc += e.deltaY < 0 ? 1 : -1; turn(acc); acc = 0; };
+  k.onpointerdown = (e) => { k.setPointerCapture(e.pointerId); y0 = e.clientY; };
+  k.onpointermove = (e) => { if (y0 === null) return; const d = Math.trunc((y0 - e.clientY) / 8); if (d) { turn(d); y0 -= d * 8; } };
+  k.onpointerup = k.onpointercancel = () => (y0 = null);
+});
+$('master').oninput = (e) => send({ t: 'master', v: +e.target.value });
+
+// ---- keyboard: 27 keys, F3 (0) .. G5 (26)
+const isBlack = (k) => [1, 3, 5, 8, 10].includes(k % 12);  // F=0: F#=1 G#=3 A#=5 C#=8 D#=10
+const keyEls = [];
+for (let k = 0; k < 27; k++) {
+  const e = document.createElement('div'); e.className = 'key' + (isBlack(k) ? ' blk' : ''); e.innerHTML = '<i></i>'; $('kb').append(e); keyEls[k] = e;
+  ledEls[14 + k] = e.firstChild;
+  const set = (v) => { send({ t: 'key', id: k, v }); e.classList.toggle('dn', !!v); };
+  e._set = set;
+  e.onpointerdown = (ev) => { e.setPointerCapture(ev.pointerId); set(1); };
+  e.onpointerup = e.onpointercancel = () => set(0);
+}
+const KEYMAP = 'zsxdcvgbhnjm,l.;/'.split('');
+const KEYMAP2 = 'q2w3er5t6y7ui9o0p'.split('');
+const kmap = {}; KEYMAP.forEach((c, i) => kmap[c] = i); KEYMAP2.forEach((c, i) => kmap[c] = 12 + i);
+const held = new Set();
+addEventListener('keydown', (e) => { if (e.repeat || e.ctrlKey || e.metaKey || e.altKey) return; const k = kmap[e.key.toLowerCase()]; if (k !== undefined && k < 27 && !held.has(e.code)) { held.add(e.code); keyEls[k]._set(1); } });
+addEventListener('keyup', (e) => { const k = kmap[e.key.toLowerCase()]; if (k !== undefined && k < 27 && held.delete(e.code)) keyEls[k]._set(0); });
+
+// ---- start
+$('start').onclick = async () => {
+  $('start').remove();
+  ctx = new AudioContext({ sampleRate: 44100, latencyHint: 'interactive' });
+  try { await ctx.audioWorklet.addModule('worklet.js'); }
+  catch (e) { const src = await fetch('worklet.js').then((r) => r.text()); await ctx.audioWorklet.addModule(URL.createObjectURL(new Blob([src], { type: 'text/javascript' }))); }
+  const [wasm, flash] = await Promise.all([fetch('sloop.wasm').then((r) => r.arrayBuffer()), idbGet()]);
+  node = new AudioWorkletNode(ctx, 'sloop', { outputChannelCount: [2], processorOptions: { wasm, flash } });
+  node.connect(ctx.destination);
+  node.port.onmessage = (e) => {
+    const m = e.data;
+    if (m.ready) { ids = m.ids; ids.forEach((id, i) => ledEls[id] = BTN[i].i); send({ t: 'master', v: +$('master').value }); }
+    if (m.screen) draw(m.screen);
+    if (m.leds) for (let i = 0; i < 41; i++) led(i, m.leds[i]);
+    if (m.flash) {
+      idbPut(m.flash);
+      if (wantExport) { wantExport = false; const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([m.flash])); a.download = 'sloop-flash.bin'; a.click(); }
+    }
+  };
+  if (navigator.requestMIDIAccess) navigator.requestMIDIAccess().then((a) => {
+    const hook = () => a.inputs.forEach((i) => (i.onmidimessage = (e) => { if (e.data[0] < 0xf8) send({ t: 'midi', b: Array.from(e.data.slice(0, 256)) }); }));
+    hook(); a.onstatechange = hook;
+  }, () => {});
+  addEventListener('pagehide', () => send({ flush: true }));
+  document.addEventListener('visibilitychange', () => document.hidden && send({ flush: true }));
+};
+let wantExport = false;
+$('exp').onclick = (e) => { e.preventDefault(); wantExport = true; send({ flush: true }); };
+$('imp').onclick = (e) => { e.preventDefault(); $('file').click(); };
+$('file').onchange = async (e) => { const f = e.target.files[0]; if (!f) return; const b = await f.arrayBuffer(); if (b.byteLength !== 0x100000) return alert('not a 1 MiB flash image'); await idbPut(b); location.reload(); };
+$('rst').onclick = async (e) => { e.preventDefault(); if (confirm('Erase the projects saved in this browser?')) { await idbPut(null); location.reload(); } };
+</script></body></html>
