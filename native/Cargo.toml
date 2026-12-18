@@ -1,0 +1,28 @@
+[package]
+name = "fm1-android"
+description = "The FM-1 emulator (fm1-emu) as a native Android library: the machine on its own thread, AAudio out, the front panel drawn and hit-tested for touch"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+publish = false
+
+[lib]
+# cdylib: libfm1android.so for the app; rlib: the host tests
+name = "fm1android"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+fm1-core = { path = "../third_party/fm1-emu/crates/fm1-core" }
+fm1-soc = { path = "../third_party/fm1-emu/crates/fm1-soc" }
+
+[target.'cfg(target_os = "android")'.dependencies]
+jni = { version = "0.21", default-features = false }
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+# (unwind, not abort: a panic in the emulator's own code becomes a halt the app can show, as in
+# upstream's plugin, instead of killing the process)
+panic = "unwind"
+debug = "line-tables-only"
