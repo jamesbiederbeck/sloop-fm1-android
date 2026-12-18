@@ -174,6 +174,7 @@ static void produce(int32_t n)
 static void *machine(void *arg)
 {
     double busy = 0, span_t0 = now_s(), last_pub = 0;
+    int stalls = 0;
     (void)arg;
     while (!atomic_load(&quit)) {
         int32_t n;
@@ -205,10 +206,20 @@ static void *machine(void *arg)
         busy += now_s() - t0;
         if (t0 - last_pub > 0.012) { publish(); last_pub = t0; }
         {
-            aaudio_result_t w = AAudioStream_write(stream, out_buf, n, 1000000000LL);
-            if (w < 0) {                                   /* disconnected (headphones, a USB interface): again */
-                LOGW("write: %s", AAudio_convertResultToText(w));
+            /* A route change (Bluetooth connecting or switching, a USB device) can leave the stream stopped, paused or
+             * stuck without write() reporting an error: it then returns fewer frames (a timeout) for ever, and there
+             * is no sound until the app is restarted. So a short timeout, and a stream that is not running, or that
+             * takes nothing twice in a row, is closed and opened again on the current route. */
+            aaudio_result_t w = AAudioStream_write(stream, out_buf, n, 100000000LL);
+            aaudio_stream_state_t st = AAudioStream_getState(stream);
+            if (w == n) stalls = 0; else if (w >= 0) stalls++;
+            if (w < 0 || stalls >= 2 ||
+                (st != AAUDIO_STREAM_STATE_STARTED && st != AAUDIO_STREAM_STATE_STARTING)) {
+                LOGW("stream lost (write %d of %d: %s, state %s): reopening", (int)w, (int)n,
+                     w < 0 ? AAudio_convertResultToText(w) : "short", AAudio_convertStreamStateToText(st));
                 close_stream();
+                stalls = 0;
+                rs_pos = 0; rs_prev[0] = rs_prev[1] = 0;   /* (the next route may run at another rate) */
                 continue;
             }
         }

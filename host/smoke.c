@@ -61,6 +61,17 @@ int main(int argc, char **argv)
     printf("screen lit pixels: %d\n", lit()); fails += lit() < 3000;
     sloop_key(7, 1); pk = run(0.4); sloop_key(7, 0); run(0.5);
     printf("key C4: peak %.4f\n", pk); fails += pk < 0.02f;
+    {   /* a held key lights its own LED (14 + key) and no button's (regression: ids >= 32 lit button id - 32) */
+        uint8_t base[41], now[41]; int k, i, bad = 0;
+        run(0.3); sloop_leds(base);
+        for (k = 0; k < 27; k++) {
+            sloop_key((uint32_t)k, 1); run(0.15); sloop_leds(now); sloop_key((uint32_t)k, 0); run(0.3);
+            if (now[14 + k] != 3) { printf("key %d: its LED is %d, not lit\n", k, now[14 + k]); bad++; }
+            for (i = 0; i < 14; i++)
+                if (now[i] != base[i]) { printf("key %d lit button id %d\n", k, i); bad++; }
+        }
+        printf("key LEDs: %s\n", bad ? "WRONG" : "ok"); fails += bad != 0;
+    }
     clock_gettime(CLOCK_MONOTONIC, &t0);
     sloop_button(SB_PLAY, 1); run(0.05); sloop_button(SB_PLAY, 0);
     pk = run(10.0);

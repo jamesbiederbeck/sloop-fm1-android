@@ -101,12 +101,34 @@ static int32_t encs[7];
 static uint32_t fm1_ticks(void) { return fm1_ms * 1000u * 24u; }
 #define FM1_TICKS_PER_US 24u
 static int32_t fm1_enc_take(uint32_t e) { int32_t s = encs[e]; encs[e] = 0; return s; }
-/* the LEDs: one "column" per key id (row bit 1), so fm1_led[id] says whether it is lit (ui_input.c led_put) */
-#define FM1_NCOL 41u
-static int8_t FM1_KEYMAP[5][FM1_NCOL];
+/* the LEDs, laid out as on the FM-1: 11 columns, each a byte of packed row bits (bit r = row r, rows 1..4), so
+ * ui_input.c's led_pos[] ((col << 3) | row) fits its byte. (A column per key id, 41 of them, overflowed it: the keys
+ * with an id of 32 or more lit the button of id - 32 instead of themselves.) sloop_leds unpacks them by id. */
+#define FM1_NCOL 11u
+static const int8_t FM1_KEYMAP[6][FM1_NCOL] = {      /* key id at (column, row), -1 = none: fm1_input.h */
+    {-1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1},
+    { 5, 11,  4, 10,  3,  9,  2,  8, -1, -1, -1},
+    {34, 35, 36, 37, 38, 40, 39, 13,  7,  6, 12},
+    {23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33},
+    { 0,  1, 15, 14, 17, 16, 19, 18, 20, 21, 22},
+    {-1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1},
+};
 static uint8_t fm1_led[FM1_NCOL], fm1_led_dim[FM1_NCOL], fm1_led_bg[FM1_NCOL];
 static volatile uint16_t fm1_led_bg_ns;
-static void fm1_led_key(uint32_t id, int on) { if (id < FM1_NCOL) fm1_led[id] = on ? 2u : 0u; }
+static int led_slot(uint32_t id, uint32_t *col, uint32_t *row)     /* where the LED of a key id sits */
+{
+    uint32_t p, r;
+    for (r = 1; r < 5u; r++)
+        for (p = 0; p < FM1_NCOL; p++)
+            if (FM1_KEYMAP[r][p] == (int8_t)id) { *col = p; *row = r; return 1; }
+    return 0;
+}
+static void fm1_led_key(uint32_t id, int on)
+{
+    uint32_t c, r;
+    if (!led_slot(id, &c, &r)) return;
+    if (on) fm1_led[c] |= (uint8_t)(1u << r); else fm1_led[c] &= (uint8_t)~(1u << r);
+}
 static uint32_t edges_btn, notes_seen;
 static uint32_t fm1_input_edges(int x) { uint32_t e = edges_btn; (void)x; edges_btn = 0; return e; }
 static uint32_t fm1_input_note_edges(void) { uint32_t e = fm1_in.notes & ~notes_seen; notes_seen = fm1_in.notes; return e; }
@@ -262,8 +284,6 @@ int sloop_init(const char *flash_path)
             }
         }
     }
-    for (i = 0; i < FM1_NCOL; i++) FM1_KEYMAP[1][i] = (int8_t)i;
-    for (i = 0; i < 5u; i++) if (i != 1u) memset(FM1_KEYMAP[i], 0xFF, FM1_NCOL);
     panel = PANEL_DEFAULT;
     persist_boot();                                   /* settings, the panel, the lights (project.c) */
     panel_init();
@@ -354,9 +374,13 @@ uint32_t sloop_screen(uint16_t *rgb565)
 }
 void sloop_leds(uint8_t *out)
 {
-    uint32_t i;
-    for (i = 0; i < 41u; i++)
-        out[i] = fm1_led[i] ? 3u : fm1_led_dim[i] ? 2u : (fm1_led_bg[i] && fm1_led_bg_ns) ? 1u : 0u;
+    uint32_t i, c, r;
+    for (i = 0; i < 41u; i++) {
+        out[i] = 0;
+        if (!led_slot(i, &c, &r)) continue;
+        out[i] = (fm1_led[c] >> r) & 1u ? 3u : (fm1_led_dim[c] >> r) & 1u ? 2u
+               : ((fm1_led_bg[c] >> r) & 1u && fm1_led_bg_ns) ? 1u : 0u;
+    }
 }
 uint32_t sloop_button_id(uint32_t label) { return label < NB ? panel.btn[label] : 0xFFu; }
 uint32_t sloop_ms(void) { return fm1_ms; }
