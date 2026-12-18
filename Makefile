@@ -6,7 +6,7 @@ APP_ID  = dev.fm1port
 ABIS   ?= arm64-v8a
 # the NDK installed here is 25; the project pins 27.2 by default (override: make NDK_VER=...)
 NDK_VER ?= 25.2.9519653
-ADB    ?= adb
+ADB    ?= ../platform-tools/adb
 DEVICE ?= $(or $(ANDROID_DEVICE),$(shell $(ADB) devices | awk 'NR>1 && $$2=="device" {print $$1; exit}'))
 APK     = app/build/outputs/apk/debug/app-debug.apk
 GRADLE  = ./gradlew -PfmAbis=$(ABIS) -PndkVer=$(NDK_VER)
