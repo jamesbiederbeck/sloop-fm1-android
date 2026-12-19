@@ -33,7 +33,7 @@
 <label>Master <input id="master" type="range" min="0" max="1023" value="700"></label>
 <div id="kb"></div>
 <div id="stat">Computer keys: <b>z s x d c v g b h n j m</b> + <b>q 2 w 3 e r 5 t 6 y 7 u</b> … play; Web MIDI input is used if allowed.
- <br><a href="#" id="exp">export flash</a> · <a href="#" id="imp">import flash</a> · <a href="#" id="rst">erase saved data</a><input id="file" type="file" hidden></div>
+ <br><a href="#" id="lib">import presets (library JSON)</a> · <a href="#" id="exp">export flash</a> · <a href="#" id="imp">import flash</a> · <a href="#" id="rst">erase saved data</a><input id="file" type="file" hidden><input id="libfile" type="file" accept=".json,application/json" hidden><div id="msg"></div></div>
 <script>
 const BTN = ['FX','SEL','ENV','LFO','EDIT','GLO','HOME','SAVE','ARP','SEQ','PLAY','REC','OCT−','OCT+'];
 const KNOB = ['Select','Algo','Preset','K1','K2','K3','K4'];
@@ -103,6 +103,10 @@ $('start').onclick = async () => {
   node.port.onmessage = (e) => {
     const m = e.data;
     if (m.ready) { ids = m.ids; ids.forEach((id, i) => ledEls[id] = BTN[i].i); send({ t: 'master', v: +$('master').value }); }
+    if (m.preset !== undefined) {
+      const r = importRes; if (m.preset >= 0) r.ok++; else { r.bad++; r.err = r.err || (m.preset === -1 ? 'all 32 user slots are full' : '"' + m.name + '" is not a valid preset'); }
+      if (r.ok + r.bad === r.n) $('msg').textContent = r.ok + ' preset(s) imported into the user presets (SAVE > USER)' + (r.bad ? '; ' + r.bad + ' not imported: ' + r.err : '') + '.';
+    }
     if (m.screen) draw(m.screen);
     if (m.leds) for (let i = 0; i < 41; i++) led(i, m.leds[i]);
     if (m.flash) {
@@ -116,6 +120,21 @@ $('start').onclick = async () => {
   }, () => {});
   addEventListener('pagehide', () => send({ flush: true }));
   document.addEventListener('visibilitychange', () => document.hidden && send({ flush: true }));
+};
+let importRes = { n: 0, ok: 0, bad: 0 };
+$('lib').onclick = (e) => { e.preventDefault(); if (!node) return ($('msg').textContent = 'Start the audio first.'); $('libfile').click(); };
+$('libfile').onchange = async (e) => {
+  const f = e.target.files[0]; e.target.value = ''; if (!f) return;
+  try {
+    const j = JSON.parse(await f.text());
+    if (j.format !== 'felucca-library' || !Array.isArray(j.patches)) throw new Error('not a felucca-library file');
+    importRes = { n: j.patches.length, ok: 0, bad: 0 };
+    for (const p of j.patches) {
+      const pat = p.pattern && Array.isArray(p.pattern.notes) && p.pattern.notes.length >= 16 ? p.pattern : null;
+      send({ t: 'preset', name: String(p.name || 'IMPORT'), engine: p.engine | 0, params: p.params.map((v) => Math.max(-8192, Math.min(8191, v | 0))),
+             notes: pat && pat.notes.slice(0, 16), flags: pat && (pat.flags || []).slice(0, 16) });
+    }
+  } catch (err) { $('msg').textContent = 'Could not import: ' + err.message; }
 };
 let wantExport = false;
 $('exp').onclick = (e) => { e.preventDefault(); wantExport = true; send({ flush: true }); };

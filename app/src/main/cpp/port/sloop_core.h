@@ -25,6 +25,8 @@ uint32_t sloop_screen(uint16_t *rgb565);       /* copies the screen (native byte
 /* the light of each key id (0..13 matrix buttons, 14..40 keys): 0 off, 1 backlight, 2 glow, 3 lit */
 void sloop_leds(uint8_t *out41);
 uint32_t sloop_button_id(uint32_t label);      /* the matrix id of a label (for sloop_leds) */
+int sloop_preset_put(int slot, uint32_t engine, const char *name, const int16_t *p, uint32_t np,
+                     const uint8_t *notes, const uint8_t *flags); /* user preset: slot or first free; -1 full, -2 bad, -3 flash */
 void sloop_flush(void);                        /* the working project and settings to the flash file now */
 void sloop_shutdown(void);
 uint32_t sloop_ms(void);

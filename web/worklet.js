@@ -28,6 +28,14 @@ class Sloop extends AudioWorkletProcessor {
       else if (e.t === 'btn') { if (e.v) this.dbtn[e.id] = passes; x.sloop_button(e.id, e.v); }
       else if (e.t === 'knob') x.sloop_knob(e.id, e.v);
       else if (e.t === 'master') x.sloop_master(e.v);
+      else if (e.t === 'preset') {
+        const x = this.x, pp = x.sloop_web_preset(), m = this.mem();
+        new Uint8Array(m, pp, 16).fill(0);
+        new TextEncoder().encodeInto(e.name.replace(/[^\x20-\x7e]/g, '?').slice(0, 12), new Uint8Array(m, pp, 15));
+        new Int16Array(m, pp + 16, 72).set(e.params.slice(0, 72));
+        if (e.notes) { new Uint8Array(m, pp + 16 + 144, 16).set(e.notes); new Uint8Array(m, pp + 16 + 160, 16).set(e.flags || []); }
+        this.port.postMessage({ preset: x.sloop_web_preset_put(-1, e.engine, Math.min(e.params.length, 72), e.notes ? 1 : 0), name: e.name });
+      }
       else if (e.t === 'midi') { new Uint8Array(this.mem(), this.midi, 256).set(e.b); x.sloop_midi(this.midi, e.b.length); }
     }
   }

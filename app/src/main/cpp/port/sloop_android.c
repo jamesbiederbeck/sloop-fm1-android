@@ -61,6 +61,23 @@ static void drain(void)
     pthread_mutex_unlock(&mu);
 }
 
+/* a preset import (JNI thread -> machine thread, one at a time: the firmware is single threaded) */
+static struct { int pending, done, slot, rc; uint32_t engine, np; char name[16]; int16_t p[72]; uint8_t note[16], flags[16], has_pat; } imp;
+static pthread_mutex_t imp_mu = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t imp_cv = PTHREAD_COND_INITIALIZER;
+static void do_import(void)
+{
+    pthread_mutex_lock(&mu);
+    if (imp.pending) {
+        imp.pending = 0;
+        imp.rc = sloop_preset_put(imp.slot, imp.engine, imp.name, imp.p, imp.np,
+                                  imp.has_pat ? imp.note : NULL, imp.has_pat ? imp.flags : NULL);
+        imp.done = 1;
+        pthread_cond_broadcast(&imp_cv);
+    }
+    pthread_mutex_unlock(&mu);
+}
+
 /* ---------------------------------------------------------------- what the panel shows --- */
 static uint16_t shown[240 * 240];                     /* under mu */
 static uint32_t shown_rev;
@@ -200,6 +217,7 @@ static void *machine(void *arg)
         }
         if (atomic_exchange(&flush_req, 0)) sloop_flush();
         drain();
+        do_import();
         n = burst > MAXF ? MAXF : burst;
         t0 = now_s();
         produce(n);
@@ -297,6 +315,40 @@ JNIEXPORT void JNICALL JN(setBufferMs)(JNIEnv *env, jclass c, jint ms)
 }
 
 JNIEXPORT void JNICALL JN(flush)(JNIEnv *env, jclass c) { (void)env, (void)c; atomic_store(&flush_req, 1); }
+
+/* a library preset into a user slot (slot < 0: the first free): the slot, or a negative sloop_preset_put code,
+ * -4 when the machine does not answer. Waits for the machine thread (a few ms). */
+JNIEXPORT jint JNICALL JN(importPreset)(JNIEnv *env, jclass c, jint slot, jint engine, jstring name, jshortArray params,
+                                        jbyteArray notes, jbyteArray flags)
+{
+    jint np = (*env)->GetArrayLength(env, params), rc;
+    const char *nm;
+    struct timespec ts;
+    (void)c;
+    if (np < 8 || np > 72 || engine < 0) return -2;
+    pthread_mutex_lock(&imp_mu);
+    pthread_mutex_lock(&mu);
+    memset(imp.name, 0, sizeof imp.name);
+    nm = (*env)->GetStringUTFChars(env, name, NULL);
+    strncpy(imp.name, nm, 12);
+    (*env)->ReleaseStringUTFChars(env, name, nm);
+    (*env)->GetShortArrayRegion(env, params, 0, np, imp.p);
+    imp.has_pat = notes && flags && (*env)->GetArrayLength(env, notes) >= 16 && (*env)->GetArrayLength(env, flags) >= 16;
+    if (imp.has_pat) {
+        (*env)->GetByteArrayRegion(env, notes, 0, 16, (jbyte *)imp.note);
+        (*env)->GetByteArrayRegion(env, flags, 0, 16, (jbyte *)imp.flags);
+    }
+    imp.slot = slot; imp.engine = (uint32_t)engine; imp.np = (uint32_t)np; imp.done = 0; imp.pending = 1;
+    clock_gettime(CLOCK_REALTIME, &ts);
+    ts.tv_sec += 3;
+    while (!imp.done)
+        if (pthread_cond_timedwait(&imp_cv, &mu, &ts)) break;
+    if (imp.done) rc = imp.rc;
+    else { imp.pending = 0; rc = -4; }
+    pthread_mutex_unlock(&mu);
+    pthread_mutex_unlock(&imp_mu);
+    return rc;
+}
 
 JNIEXPORT void JNICALL JN(key)(JNIEnv *env, jclass c, jint k, jboolean down)
 {

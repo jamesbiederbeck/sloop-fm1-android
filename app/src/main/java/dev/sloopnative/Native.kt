@@ -15,6 +15,9 @@ object Native {
     /** The working project and the settings into the flash file now. */
     @JvmStatic external fun flush()
 
+    /** A library preset into a user slot (-1: the first free one). The slot, or <0: -1 none free, -2 bad, -3 flash, -4 no answer. */
+    @JvmStatic external fun importPreset(slot: Int, engine: Int, name: String, params: ShortArray, notes: ByteArray?, flags: ByteArray?): Int
+
     /** A key, 0 = F3 .. 26 = G5. */
     @JvmStatic external fun key(key: Int, down: Boolean)
     /** A button by its label ([Btn]). */

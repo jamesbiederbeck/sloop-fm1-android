@@ -96,6 +96,7 @@ class MainActivity : Activity() {
         m.add(0, 4, 0, "Back up projects\u2026")
         m.add(0, 5, 0, "Restore projects from a backup\u2026")
         m.add(0, 6, 0, "Erase everything and start fresh\u2026")
+        m.add(0, 8, 0, "Import presets (library JSON)\u2026")
         m.add(0, 7, 0, "About and licences")
         menu.setOnMenuItemClickListener { item ->
             when (val id = item.itemId) {
@@ -106,6 +107,8 @@ class MainActivity : Activity() {
                 5 -> startActivityForResult(
                     Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"), REQ_RESTORE)
                 6 -> confirmErase()
+                8 -> startActivityForResult(
+                    Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"), REQ_IMPORT)
                 7 -> about()
                 in 100..199 -> {
                     prefs.edit().putInt("buffer_ms", id - 100).apply()
@@ -140,6 +143,11 @@ class MainActivity : Activity() {
                 REQ_BACKUP -> {
                     contentResolver.openOutputStream(uri, "wt")!!.use { out -> flashFile.inputStream().use { it.copyTo(out) } }
                     say("Backed up")
+                }
+                REQ_IMPORT -> {
+                    val r = LibraryImport.import(contentResolver.openInputStream(uri)!!.use { String(it.readBytes(), Charsets.UTF_8) })
+                    info("Presets imported", "${r.imported} into the user presets (SAVE > USER)." +
+                        if (r.skipped > 0) "\n${r.skipped} not imported: ${r.firstError}." else "")
                 }
                 REQ_RESTORE -> {
                     val bytes = contentResolver.openInputStream(uri)!!.use { it.readBytes() }
@@ -212,6 +220,7 @@ class MainActivity : Activity() {
     private companion object {
         const val REQ_BACKUP = 1
         const val REQ_RESTORE = 2
+        const val REQ_IMPORT = 3
         const val FLASH_SIZE = 1 shl 20
     }
 }

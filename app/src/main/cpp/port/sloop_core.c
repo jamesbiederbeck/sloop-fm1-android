@@ -334,6 +334,14 @@ float *sloop_web_audio(void) { return web_audio; }
 uint16_t *sloop_web_screen(void) { return web_screen; }
 uint8_t *sloop_web_leds(void) { return web_leds; }
 uint8_t *sloop_web_midi(void) { return web_midi; }
+/* a library preset staged by the page: name (NUL-terminated, 16), 72 values, notes 16, flags 16 */
+static struct { char name[16]; int16_t p[72]; uint8_t note[16], flags[16]; } web_preset;
+void *sloop_web_preset(void) { return &web_preset; }
+int sloop_web_preset_put(int slot, uint32_t engine, uint32_t np, int has_pattern)
+{
+    return sloop_preset_put(slot, engine, web_preset.name, web_preset.p, np,
+                            has_pattern ? web_preset.note : 0, has_pattern ? web_preset.flags : 0);
+}
 #endif
 
 /* n stereo frames (interleaved, float, -1..1). The firmware's audio is Q15 with a 6 dB ceiling on the FM-1's
@@ -368,6 +376,35 @@ void sloop_render(float *out, uint32_t n)
         *out++ = (float)blk[2u * blk_pos + 1u] * (1.0f / 65536.0f);
         blk_pos++;
     }
+}
+
+/* A preset from a library file (the "felucca-library" JSON: engine, name, one value per parameter, an optional
+ * 16-step pattern) into user slot `slot` (0..31), or the first free one when slot < 0. np values; the count may
+ * differ from this build's P_COUNT (upreset.c maps by count and clamps on use). notes / flags: 16 each, or NULL.
+ * Returns the slot (0..31), or -1 no free slot, -2 bad arguments, -3 the flash did not take it. */
+int sloop_preset_put(int slot, uint32_t engine, const char *name, const int16_t *p, uint32_t np,
+                     const uint8_t *notes, const uint8_t *flags)
+{
+    up_rec_t r;
+    uint32_t i, k;
+    if (engine >= NENGINES || np < 8u || np > UP_PMAX || !p) return -2;
+    if (slot < 0) {
+        for (k = 0; k < UP_SLOTS && up_used(k); k++) ;
+        if (k == UP_SLOTS) return -1;
+    } else if ((uint32_t)slot >= UP_SLOTS) return -2;
+    else k = (uint32_t)slot;
+    memset(&r, 0, sizeof r);
+    r.used = UP_USED; r.ver = UP_VER; r.engine = (uint8_t)engine; r.np = (uint8_t)np;
+    for (i = 0; name && name[i] && i < 12u; i++) r.name[i] = (name[i] >= 32 && name[i] <= 126) ? name[i] : '?';
+    if (!r.name[0]) { r.name[0] = 'I'; r.name[1] = 'M'; r.name[2] = 'P'; }
+    for (i = 0; i < np; i++) r.p[i] = p[i];
+    if (notes)
+        for (i = 0; i < 16u; i++) {
+            r.note[i] = notes[i];
+            r.flags[i] = flags ? flags[i] : 0u;
+            up_pat_norm(&r.note[i], &r.flags[i]);
+        }
+    return up_put(k, &r) == 0 ? (int)k : -3;
 }
 
 void sloop_button(uint32_t label, int down)

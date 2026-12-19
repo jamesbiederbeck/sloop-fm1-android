@@ -79,7 +79,7 @@ class PanelView(context: Context) : View(context), Choreographer.FrameCallback {
         }
     }
     private val lcdRect = RectF(610f, 25f, 1170f, 585f)
-    private val menuRect = RectF(1935f, 5f, 1995f, 85f)
+    private val menuRect = RectF(1900f, 0f, 2000f, 110f)   // (a big target in the corner: 3 dots, not a hairline)
 
     // ---------------------------------------------------------------- state from the firmware
     private val lcd = Bitmap.createBitmap(240, 240, Bitmap.Config.RGB_565)
@@ -181,7 +181,7 @@ class PanelView(context: Context) : View(context), Choreographer.FrameCallback {
 
         // menu
         fill.color = LABEL
-        for (i in 0 until 3) c.drawCircle(menuRect.centerX(), 25f + i * 18f, 5f, fill)
+        for (i in 0 until 3) c.drawCircle(menuRect.centerX(), 30f + i * 26f, 8f, fill)
 
         status?.let {
             text.textSize = 22f
