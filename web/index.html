@@ -32,6 +32,8 @@
 <div class="row" id="btns"></div>
 <label>Master <input id="master" type="range" min="0" max="1023" value="700"></label>
 <div id="kb"></div>
+<div class="row"><button class="btn" id="edbtn" style="width:auto;padding:0 14px">Editor</button></div>
+<iframe id="editor" hidden style="width:min(100%,1200px);height:88vh;border:1px solid #444;border-radius:8px;background:#000"></iframe>
 <div id="stat">Computer keys: <b>z s x d c v g b h n j m</b> + <b>q 2 w 3 e r 5 t 6 y 7 u</b> … play; Web MIDI input is used if allowed.
  <br><a href="#" id="lib">import presets (library JSON)</a> · <a href="#" id="exp">export flash</a> · <a href="#" id="imp">import flash</a> · <a href="#" id="rst">erase saved data</a><input id="file" type="file" hidden><input id="libfile" type="file" accept=".json,application/json" hidden><div id="msg"></div></div>
 <script>
@@ -91,6 +93,24 @@ const held = new Set();
 addEventListener('keydown', (e) => { if (e.repeat || e.ctrlKey || e.metaKey || e.altKey) return; const k = kmap[e.key.toLowerCase()]; if (k !== undefined && k < 27 && !held.has(e.code)) { held.add(e.code); keyEls[k]._set(1); } });
 addEventListener('keyup', (e) => { const k = kmap[e.key.toLowerCase()]; if (k !== undefined && k < 27 && held.delete(e.code)) keyEls[k]._set(0); });
 
+// ---- the editor (editor.html, SLOOP's own web editor) talks to this page's firmware through a WebMIDI-like object:
+// the same SysEx the FM-1 speaks over USB. The editor can also be pointed at a real FM-1 over USB (its transport menu).
+const mport = (type) => ({ id: 'sloop-' + type, name: 'SLOOP (built-in)', type, state: 'connected', manufacturer: 'SLOOP', onmidimessage: null });
+const vin = mport('input'), vout = mport('output');
+vout.send = (d) => {
+  if (!node) return;
+  const data = Uint8Array.from(d);
+  if (data.length && data[0] === 0xf0) node.port.postMessage({ t: 'sysex', data });
+  else if (data.length) node.port.postMessage({ t: 'midi', b: Array.from(data.slice(0, 256)) });   // a note from the editor's keys
+};
+window.sloopMidi = { sysexEnabled: true, inputs: new Map([[vin.id, vin]]), outputs: new Map([[vout.id, vout]]), onstatechange: null };
+$('edbtn').onclick = () => {
+  const f = $('editor');
+  if (f.hidden && !f.src) f.src = 'editor.html?embed=1';
+  f.hidden = !f.hidden;
+  if (!f.hidden) f.scrollIntoView({ behavior: 'smooth' });
+};
+
 // ---- start
 $('start').onclick = async () => {
   $('start').remove();
@@ -107,6 +127,7 @@ $('start').onclick = async () => {
       const r = importRes; if (m.preset >= 0) r.ok++; else { r.bad++; r.err = r.err || (m.preset === -1 ? 'all 32 user slots are full' : '"' + m.name + '" is not a valid preset'); }
       if (r.ok + r.bad === r.n) $('msg').textContent = r.ok + ' preset(s) imported into the user presets (SAVE > USER)' + (r.bad ? '; ' + r.bad + ' not imported: ' + r.err : '') + '.';
     }
+    if (m.sysex && vin.onmidimessage) vin.onmidimessage({ data: m.sysex });
     if (m.screen) draw(m.screen);
     if (m.leds) for (let i = 0; i < 41; i++) led(i, m.leds[i]);
     if (m.flash) {

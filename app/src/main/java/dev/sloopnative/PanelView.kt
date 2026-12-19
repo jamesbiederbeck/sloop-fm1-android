@@ -254,6 +254,7 @@ class PanelView(context: Context) : View(context), Choreographer.FrameCallback {
         data class OnBtn(val label: Int) : Grab()
         data class OnKnob(val knob: Knob, var x: Float, var y: Float, var acc: Float) : Grab()
         object Menu : Grab()
+        class Lcd(val x: Float, val y: Float, var run: Runnable? = null) : Grab()   // a press on the display: held, it opens the menu
         object None : Grab()
     }
 
@@ -276,6 +277,7 @@ class PanelView(context: Context) : View(context), Choreographer.FrameCallback {
 
     private fun hit(x: Float, y: Float): Grab {
         if (menuRect.contains(x, y)) return Grab.Menu
+        if (lcdRect.contains(x, y)) return Grab.Lcd(x, y)
         if (y > 625f) keyAt(x, y)?.let { return Grab.OnKey(it.id) }
         buttons.firstOrNull { tmp.set(it.rect); tmp.inset(-6f, -6f); tmp.contains(x, y) }?.let { return Grab.OnBtn(it.label) }
         knobs.firstOrNull { val dx = x - it.cx; val dy = y - it.cy; dx * dx + dy * dy < (it.r + 30f) * (it.r + 30f) }
@@ -312,6 +314,12 @@ class PanelView(context: Context) : View(context), Choreographer.FrameCallback {
             is Grab.OnKey -> keyOn(g.id)
             is Grab.OnBtn -> btnOn(g.label)
             Grab.Menu -> onMenu()
+            is Grab.Lcd -> {
+                g.run = Runnable {
+                    if (grabs[pid] === g) { g.run = null; performHapticFeedback(HapticFeedbackConstants.LONG_PRESS); onMenu() }
+                }
+                postDelayed(g.run, android.view.ViewConfiguration.getLongPressTimeout().toLong())
+            }
             else -> {}
         }
         invalidate()
@@ -347,6 +355,10 @@ class PanelView(context: Context) : View(context), Choreographer.FrameCallback {
                     }
                 }
             }
+            is Grab.Lcd -> {                                                 // a finger that wanders off is not a long press
+                val dx = x - g.x; val dy = y - g.y
+                if (dx * dx + dy * dy > 40f * 40f) { g.run?.let { removeCallbacks(it) }; g.run = null }
+            }
             else -> {}
         }
     }
@@ -355,6 +367,7 @@ class PanelView(context: Context) : View(context), Choreographer.FrameCallback {
         when (val g = grabs.remove(pid) ?: return) {
             is Grab.OnKey -> keyOff(g.id)
             is Grab.OnBtn -> btnOff(g.label)
+            is Grab.Lcd -> g.run?.let { removeCallbacks(it) }
             else -> {}
         }
         invalidate()

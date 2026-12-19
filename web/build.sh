@@ -11,7 +11,7 @@ clang --target=wasm32 -O2 -ffreestanding -fno-builtin -nostdlib -DSLOOP_WASM -w 
 clang --target=wasm32 -O2 -ffreestanding -fno-builtin -nostdlib -c libc_wasm.c -o $O/libc.o
 EXP=""
 for f in init render button key knob master midi screen leds button_id flush shutdown ms ui_passes flash_ptr flash_writes \
-         web_audio web_screen web_leds web_midi web_preset web_preset_put; do EXP="$EXP --export=sloop_$f"; done
+         web_audio web_screen web_leds web_midi web_preset web_preset_put web_sysex sysex_in sysex_out; do EXP="$EXP --export=sloop_$f"; done
 $LLD -flavor wasm --no-entry $EXP -z stack-size=262144 --initial-memory=8388608 -o sloop.wasm $O/core.o $O/libc.o
 rm -rf $O
 ls -l sloop.wasm

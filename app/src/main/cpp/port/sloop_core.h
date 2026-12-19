@@ -20,6 +20,9 @@ void sloop_button(uint32_t label, int down);
 void sloop_key(uint32_t key, int down);        /* 0 = F3 .. 26 = G5 */
 void sloop_knob(uint32_t role, int32_t detents); /* + = clockwise */
 void sloop_master(uint32_t level);             /* 0..1023 */
+/* the web editor's protocol (editor.c), in memory: frames in; replies and pushes out as whole F0..F7 frames */
+int sloop_sysex_in(const uint8_t *frame, uint32_t n);   /* 0 taken, 1 busy (retry next block), 2 bad */
+uint32_t sloop_sysex_out(uint8_t *out, uint32_t max);   /* bytes written (whole frames), 0 = none */
 void sloop_midi(const uint8_t *bytes, uint32_t n);
 uint32_t sloop_screen(uint16_t *rgb565);       /* copies the screen (native byte order); returns its revision */
 /* the light of each key id (0..13 matrix buttons, 14..40 keys): 0 off, 1 backlight, 2 glow, 3 lit */

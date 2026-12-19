@@ -216,6 +216,62 @@ static int st_prog(uint32_t off, const void *src, uint32_t n)
 #include "ui_input.c"
 #include "splash.c"
 
+/* ---------------------------------------------------------------- the editor's SysEx (editor.c) --- */
+/* The firmware's web-editor protocol (web/EDITOR_PROTOCOL.md), carried in memory instead of over USB: the host
+ * hands a frame in (sloop_sysex_in), the main loop (render_block) runs ed_service, and the replies and pushes
+ * come out as whole F0..F7 frames (sloop_sysex_out). One frame in at a time, as the device's own buffer. */
+/* the editor's sample uploads write the user sample slots (SMP_USER_OFF) straight into the flash image */
+static int fl_smp_ok(uint32_t off, uint32_t n)
+{
+    uint32_t k;
+    for (k = 0; k < SMP_USER_SLOTS; k++)
+        if (off >= SMP_USER_OFF(k) && n <= SMP_USER_SIZE && off - SMP_USER_OFF(k) <= SMP_USER_SIZE - n) return 1;
+    return 0;
+}
+static void fl_inval(uint32_t off, uint32_t len) { (void)off; (void)len; }
+static int fl_erase4k_quiet(uint32_t off, uint32_t *took)
+{
+    *took = 0;
+    if ((off & 0xFFFu) || !fl_smp_ok(off, 0x1000u)) return -8;
+    memset(flash_img + off, 0xFF, 0x1000u);
+    flash_put(off, 0x1000u);
+    return 0;
+}
+static int fl_write(uint32_t off, const uint8_t *src, uint32_t n)
+{
+    uint32_t i;
+    if (!fl_smp_ok(off, n)) return -8;
+    for (i = 0; i < n; i++) flash_img[off + i] &= src[i];   /* NOR */
+    flash_put(off, n);
+    return 0;
+}
+static uint8_t sx_in[640];
+static uint32_t sx_in_len;
+static volatile uint8_t sx_in_ready;
+static uint8_t sx_outq[4096];
+static uint32_t sx_out_w, sx_out_r;                   /* byte counters (a frame is never split: whole or dropped) */
+#define SXQ sizeof sx_outq / 2                       /* (ed_room: the push queue is less than half full) */
+#define so_w sx_out_w
+#define so_r sx_out_r
+static uint32_t ota_now_ms(void) { return fm1_ms; }
+static void ota_idle(void) {}
+static int ota_frame_get(const uint8_t **p, uint32_t *n)
+{
+    if (!sx_in_ready) return 0;
+    *p = sx_in; *n = sx_in_len;
+    return 1;
+}
+static void ota_frame_done(void) { sx_in_ready = 0; }
+static int ota_wire_send(const uint8_t *p, uint32_t n)   /* F0 .. F7 */
+{
+    uint32_t i;
+    if (sizeof sx_outq - (sx_out_w - sx_out_r) < n) return -1;
+    for (i = 0; i < n; i++) sx_outq[(sx_out_w + i) % sizeof sx_outq] = p[i];
+    sx_out_w += n;
+    return 0;
+}
+#include "editor.c"
+
 /* ================================================================ the port's API (sloop_core.h) === */
 static uint32_t ui_due;
 static uint8_t splash_on;                               /* fm1_ms of the next UI pass */
@@ -297,6 +353,7 @@ int sloop_init(const char *flash_path)
         }
     }
 #endif
+    usb.config = 1;                                   /* (the editor's WATCH pushes need a 'connected host') */
     panel = PANEL_DEFAULT;
     persist_boot();                                   /* settings, the panel, the lights (project.c) */
     panel_init();
@@ -334,6 +391,8 @@ float *sloop_web_audio(void) { return web_audio; }
 uint16_t *sloop_web_screen(void) { return web_screen; }
 uint8_t *sloop_web_leds(void) { return web_leds; }
 uint8_t *sloop_web_midi(void) { return web_midi; }
+static uint8_t web_sysex[4096];
+uint8_t *sloop_web_sysex(void) { return web_sysex; }
 /* a library preset staged by the page: name (NUL-terminated, 16), 72 values, notes 16, flags 16 */
 static struct { char name[16]; int16_t p[72]; uint8_t note[16], flags[16]; } web_preset;
 void *sloop_web_preset(void) { return &web_preset; }
@@ -358,6 +417,7 @@ static void render_block(void)
         ui_pass();
         ui_due = fm1_ms + 15u;
     }
+    ed_service();                                     /* the editor's frames and pushes, as the FM-1's main loop runs them */
     mix_block(blk, CTL);
     for (i = 1; i < CTL; i += 2u) {                   /* the scope (the visualiser), as audio.c fills it */
         scope_bufr[scope_w & (SCOPE_N - 1u)] = vis_tap[2u * i + 1u];
@@ -431,6 +491,33 @@ void sloop_knob(uint32_t role, int32_t detents)
     encs[panel.enc[role]] += detents * panel.dir[role];
 }
 void sloop_master(uint32_t level) { master_adc = (int32_t)(level > 1023u ? 1023u : level); }
+/* The editor protocol (a SysEx frame in, replies and pushes out). in: a frame, with or without its F0 / F7;
+ * 0 taken, 1 the previous frame is not handled yet (try again after a block), 2 too long / not a frame.
+ * out: the next whole F0..F7 frames that fit in max bytes; the count of bytes (0 = none). */
+int sloop_sysex_in(const uint8_t *f, uint32_t n)
+{
+    if (n && f[0] == 0xF0) f++, n--;
+    if (n && f[n - 1] == 0xF7) n--;
+    if (n < 4u || n > sizeof sx_in) return 2;
+    if (sx_in_ready) return 1;
+    memcpy(sx_in, f, n);
+    sx_in_len = n;
+    sx_in_ready = 1;
+    return 0;
+}
+uint32_t sloop_sysex_out(uint8_t *out, uint32_t max)
+{
+    uint32_t n = 0, i, end;
+    while (sx_out_r != sx_out_w) {
+        for (i = sx_out_r; sx_outq[i % sizeof sx_outq] != 0xF7 && i != sx_out_w; i++) ;
+        if (i == sx_out_w) break;                     /* (a frame is queued whole, so this does not happen) */
+        end = i + 1u;
+        if (n + (end - sx_out_r) > max) break;
+        for (i = sx_out_r; i != end; i++) out[n++] = sx_outq[i % sizeof sx_outq];
+        sx_out_r = end;
+    }
+    return n;
+}
 void sloop_midi(const uint8_t *b, uint32_t n) { while (n--) um_byte(*b++); }
 uint32_t sloop_screen(uint16_t *rgb565)
 {
